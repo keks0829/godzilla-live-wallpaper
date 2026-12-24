@@ -7,6 +7,7 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.service.wallpaper.WallpaperService
 import android.view.SurfaceHolder
 import kotlin.math.max
@@ -35,8 +36,10 @@ class GodzillaWallpaperService : WallpaperService() {
         private val holdDurationMs = 420L
         private val fadeDurationMs = 260L
         private val frameIntervalMs = 33L
+        private val maxCycles = 2
 
         private var cycleStartTimeMs = 0L
+        private var animationFinished = false
 
         private val basePaint = Paint(Paint.FILTER_BITMAP_FLAG)
         private val overlayPaint = Paint(Paint.FILTER_BITMAP_FLAG)
@@ -45,7 +48,9 @@ class GodzillaWallpaperService : WallpaperService() {
             override fun run() {
                 if (!visible) return
                 drawFrame()
-                handler.postDelayed(this, frameIntervalMs)
+                if (!animationFinished) {
+                    handler.postDelayed(this, frameIntervalMs)
+                }
             }
         }
 
@@ -57,15 +62,18 @@ class GodzillaWallpaperService : WallpaperService() {
             frames = frameResIds.mapNotNull { resId ->
                 BitmapFactory.decodeResource(resources, resId, opts)
             }
-            cycleStartTimeMs = android.os.SystemClock.uptimeMillis()
+            resetAnimationState()
         }
 
         override fun onVisibilityChanged(visible: Boolean) {
             this.visible = visible
             handler.removeCallbacks(drawRunnable)
             if (visible) {
-                cycleStartTimeMs = android.os.SystemClock.uptimeMillis()
-                handler.post(drawRunnable)
+                resetAnimationState()
+                drawFrame()
+                if (!animationFinished) {
+                    handler.postDelayed(drawRunnable, frameIntervalMs)
+                }
             }
         }
 
@@ -96,6 +104,11 @@ class GodzillaWallpaperService : WallpaperService() {
             clearScaledFrames()
             frames.forEach { it.recycle() }
             frames = emptyList()
+        }
+
+        private fun resetAnimationState() {
+            cycleStartTimeMs = SystemClock.uptimeMillis()
+            animationFinished = false
         }
 
         private fun rebuildScaledFrames(width: Int, height: Int) {
@@ -138,16 +151,22 @@ class GodzillaWallpaperService : WallpaperService() {
 
         private fun drawFrame() {
             val holder = surfaceHolder
-            if (scaledFrames.size < 2) return
+            if (scaledFrames.isEmpty()) return
 
-            val now = android.os.SystemClock.uptimeMillis()
             val stepDuration = holdDurationMs + fadeDurationMs
             val totalCycle = stepDuration * scaledFrames.size
-            val elapsed = (now - cycleStartTimeMs) % totalCycle
+            val elapsed = (SystemClock.uptimeMillis() - cycleStartTimeMs).coerceAtLeast(0L)
 
-            val currentIndex = (elapsed / stepDuration).toInt()
+            if (scaledFrames.size == 1 || elapsed >= totalCycle * maxCycles) {
+                animationFinished = true
+                postBitmap(holder, scaledFrames[0], null, 0)
+                return
+            }
+
+            val cycleElapsed = elapsed % totalCycle
+            val currentIndex = (cycleElapsed / stepDuration).toInt()
             val nextIndex = (currentIndex + 1) % scaledFrames.size
-            val intoStep = elapsed % stepDuration
+            val intoStep = cycleElapsed % stepDuration
 
             val alpha = if (intoStep <= holdDurationMs) {
                 0
@@ -156,14 +175,28 @@ class GodzillaWallpaperService : WallpaperService() {
                 (t * 255f).toInt().coerceIn(0, 255)
             }
 
+            postBitmap(
+                holder = holder,
+                base = scaledFrames[currentIndex],
+                overlay = if (alpha > 0) scaledFrames[nextIndex] else null,
+                alpha = alpha
+            )
+        }
+
+        private fun postBitmap(
+            holder: SurfaceHolder,
+            base: Bitmap,
+            overlay: Bitmap?,
+            alpha: Int
+        ) {
             var canvas: Canvas? = null
             try {
                 canvas = holder.lockCanvas()
                 if (canvas != null) {
-                    canvas.drawBitmap(scaledFrames[currentIndex], 0f, 0f, basePaint)
-                    if (alpha > 0) {
+                    canvas.drawBitmap(base, 0f, 0f, basePaint)
+                    if (overlay != null && alpha > 0) {
                         overlayPaint.alpha = alpha
-                        canvas.drawBitmap(scaledFrames[nextIndex], 0f, 0f, overlayPaint)
+                        canvas.drawBitmap(overlay, 0f, 0f, overlayPaint)
                     }
                 }
             } finally {
@@ -174,3 +207,4 @@ class GodzillaWallpaperService : WallpaperService() {
         }
     }
 }
+
