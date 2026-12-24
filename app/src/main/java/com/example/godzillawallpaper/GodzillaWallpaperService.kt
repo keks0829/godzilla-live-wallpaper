@@ -20,7 +20,7 @@ class GodzillaWallpaperService : WallpaperService() {
         private val handler = Handler(Looper.getMainLooper())
         private var visible = false
 
-        private val frameResIds = intArrayOf(
+        private val frameResIds = listOf(
             R.drawable.frame_0,
             R.drawable.frame_1,
             R.drawable.frame_2,
