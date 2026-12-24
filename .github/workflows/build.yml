@@ -23,7 +23,7 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Prepare SDK & Settings
+      - name: Prepare SDK & Init script
         run: |
           echo "sdk.dir=/usr/local/lib/android/sdk" > local.properties
           rm -f settings.gradle settings.gradle.kts.txt
@@ -45,8 +45,6 @@ jobs:
           rootProject.name = "GodzillaLiveWallpaper"
           include(":app")
           EOF
-          echo "--- settings.gradle.kts ---"
-          cat settings.gradle.kts
           mkdir -p /tmp/gradle-init
           cat << 'EOF' > /tmp/gradle-init/init.gradle
           settingsEvaluated { settings ->
@@ -62,8 +60,8 @@ jobs:
 
       - name: Build Debug APK
         run: |
-          gradle projects --settings-file settings.gradle.kts --init-script /tmp/gradle-init/init.gradle --no-daemon
-          gradle :app:assembleDebug --settings-file settings.gradle.kts --init-script /tmp/gradle-init/init.gradle --no-daemon
+          gradle projects --init-script /tmp/gradle-init/init.gradle --no-daemon
+          gradle :app:assembleDebug --init-script /tmp/gradle-init/init.gradle --no-daemon
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
