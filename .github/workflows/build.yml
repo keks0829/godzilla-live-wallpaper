@@ -23,24 +23,13 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Prepare SDK & Init script
-        run: |
-          echo "sdk.dir=/usr/local/lib/android/sdk" > local.properties
-          mkdir -p /tmp/gradle-init
-          cat << 'EOF' > /tmp/gradle-init/init.gradle
-          settingsEvaluated { settings ->
-            settings.pluginManagement {
-              repositories {
-                google()
-                mavenCentral()
-                gradlePluginPortal()
-              }
-            }
-          }
-          EOF
+      - name: Prepare SDK
+        run: echo "sdk.dir=/usr/local/lib/android/sdk" > local.properties
 
       - name: Build Debug APK
-        run: gradle :app:assembleDebug --init-script /tmp/gradle-init/init.gradle --no-daemon
+        run: |
+          gradle projects --no-daemon
+          gradle :app:assembleDebug --no-daemon
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
