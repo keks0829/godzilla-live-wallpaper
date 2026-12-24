@@ -41,7 +41,12 @@ jobs:
           EOF
 
       - name: Build Debug APK
-        run: gradle assembleDebug --init-script /tmp/gradle-init/init.gradle --no-daemon
+        run: |
+          echo "--- settings.gradle.kts ---"
+          cat settings.gradle.kts || true
+          echo "--- app files ---"
+          ls -la app || true
+          gradle :app:assembleDebug --init-script /tmp/gradle-init/init.gradle --no-daemon
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
