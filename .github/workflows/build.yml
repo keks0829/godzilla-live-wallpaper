@@ -25,7 +25,6 @@ jobs:
 
       - name: Prepare SDK & Init script
         run: |
-          ls -la
           echo "sdk.dir=/usr/local/lib/android/sdk" > local.properties
           mkdir -p /tmp/gradle-init
           cat << 'EOF' > /tmp/gradle-init/init.gradle
@@ -41,35 +40,7 @@ jobs:
           EOF
 
       - name: Build Debug APK
-        run: |
-          echo "--- root files ---"
-          ls -la
-          echo "--- settings.gradle.kts ---"
-          cat settings.gradle.kts || true
-          echo "--- app files ---"
-          ls -la app || true
-          if [ ! -f settings.gradle.kts ]; then
-            echo "settings.gradle.kts missing, writing fallback"
-            cat << 'EOF' > settings.gradle.kts
-            pluginManagement {
-              repositories {
-                google()
-                mavenCentral()
-                gradlePluginPortal()
-              }
-            }
-            dependencyResolutionManagement {
-              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-              repositories {
-                google()
-                mavenCentral()
-              }
-            }
-            rootProject.name = "GodzillaLiveWallpaper"
-            include(":app")
-            EOF
-          fi
-          gradle :app:assembleDebug --init-script /tmp/gradle-init/init.gradle --no-daemon
+        run: gradle :app:assembleDebug --init-script /tmp/gradle-init/init.gradle --no-daemon
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
