@@ -23,11 +23,45 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Prepare SDK
-        run: echo "sdk.dir=/usr/local/lib/android/sdk" > local.properties
+      - name: Prepare SDK & Init script
+        run: |
+          echo "sdk.dir=/usr/local/lib/android/sdk" > local.properties
+          rm -f settings.gradle settings.gradle.kts.txt
+          cat << 'EOF' > settings.gradle.kts
+          pluginManagement {
+            repositories {
+              google()
+              mavenCentral()
+              gradlePluginPortal()
+            }
+          }
+          dependencyResolutionManagement {
+            repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+            repositories {
+              google()
+              mavenCentral()
+            }
+          }
+          rootProject.name = "GodzillaLiveWallpaper"
+          include(":app")
+          EOF
+          mkdir -p /tmp/gradle-init
+          cat << 'EOF' > /tmp/gradle-init/init.gradle
+          settingsEvaluated { settings ->
+            settings.pluginManagement {
+              repositories {
+                google()
+                mavenCentral()
+                gradlePluginPortal()
+              }
+            }
+          }
+          EOF
 
       - name: Build Debug APK
-        run: gradle :app:assembleDebug --no-daemon
+        run: |
+          gradle projects --init-script /tmp/gradle-init/init.gradle --no-daemon
+          gradle :app:assembleDebug --init-script /tmp/gradle-init/init.gradle --no-daemon
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
