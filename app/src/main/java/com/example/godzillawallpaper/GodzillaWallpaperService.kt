@@ -25,7 +25,13 @@ class GodzillaWallpaperService : WallpaperService() {
             R.drawable.frame_0,
             R.drawable.frame_1,
             R.drawable.frame_2,
-            R.drawable.frame_3
+            R.drawable.frame_3,
+            R.drawable.frame_4,
+            R.drawable.frame_5,
+            R.drawable.frame_6,
+            R.drawable.frame_7,
+            R.drawable.frame_8,
+            R.drawable.frame_9
         )
 
         private var frames: List<Bitmap> = emptyList()
@@ -33,12 +39,37 @@ class GodzillaWallpaperService : WallpaperService() {
         private var lastSurfaceW = 0
         private var lastSurfaceH = 0
 
-        private val holdDurationMs = 420L
-        private val fadeDurationMs = 260L
-        private val frameIntervalMs = 33L
-        private val maxCycles = 2
+        // Плавный разгон к выстрелу; для последнего кадра (frame_9) fade не используется,
+        // так как он остаётся финальным статичным состоянием.
+        private val frameHoldDurationsMs = longArrayOf(
+            320L, // frame_0: тишина до заряда
+            140L, // frame_1: пульсация низа
+            130L, // frame_2: волна по спине
+            120L, // frame_3: пик пульсации пластин
+            110L, // frame_4: искра у клыков
+            100L, // frame_5: первый выброс
+            100L, // frame_6: разгон луча
+            110L, // frame_7: луч 3/4
+            120L, // frame_8: выстрел в край
+            0L    // frame_9: финальный кадр
+        )
 
-        private var cycleStartTimeMs = 0L
+        private val frameFadeDurationsMs = longArrayOf(
+            120L, // 0 -> 1
+            100L, // 1 -> 2
+            90L,  // 2 -> 3
+            90L,  // 3 -> 4
+            80L,  // 4 -> 5
+            80L,  // 5 -> 6
+            80L,  // 6 -> 7
+            90L,  // 7 -> 8
+            160L, // 8 -> 9 (плавный выход на финальный кадр)
+            0L    // после 9 зацикливания нет
+        )
+
+        private val frameIntervalMs = 16L
+
+        private var activationStartTimeMs = 0L
         private var animationFinished = false
 
         private val basePaint = Paint(Paint.FILTER_BITMAP_FLAG)
@@ -62,14 +93,14 @@ class GodzillaWallpaperService : WallpaperService() {
             frames = frameResIds.mapNotNull { resId ->
                 BitmapFactory.decodeResource(resources, resId, opts)
             }
-            resetAnimationState()
+            resetActivationCycle()
         }
 
         override fun onVisibilityChanged(visible: Boolean) {
             this.visible = visible
             handler.removeCallbacks(drawRunnable)
             if (visible) {
-                resetAnimationState()
+                resetActivationCycle()
                 drawFrame()
                 if (!animationFinished) {
                     handler.postDelayed(drawRunnable, frameIntervalMs)
@@ -106,8 +137,8 @@ class GodzillaWallpaperService : WallpaperService() {
             frames = emptyList()
         }
 
-        private fun resetAnimationState() {
-            cycleStartTimeMs = SystemClock.uptimeMillis()
+        private fun resetActivationCycle() {
+            activationStartTimeMs = SystemClock.uptimeMillis()
             animationFinished = false
         }
 
@@ -153,25 +184,51 @@ class GodzillaWallpaperService : WallpaperService() {
             val holder = surfaceHolder
             if (scaledFrames.isEmpty()) return
 
-            val stepDuration = holdDurationMs + fadeDurationMs
-            val totalCycle = stepDuration * scaledFrames.size
-            val elapsed = (SystemClock.uptimeMillis() - cycleStartTimeMs).coerceAtLeast(0L)
-
-            if (scaledFrames.size == 1 || elapsed >= totalCycle * maxCycles) {
+            val count = scaledFrames.size
+            val lastIndex = count - 1
+            if (count == 1) {
                 animationFinished = true
                 postBitmap(holder, scaledFrames[0], null, 0)
                 return
             }
 
-            val cycleElapsed = elapsed % totalCycle
-            val currentIndex = (cycleElapsed / stepDuration).toInt()
-            val nextIndex = (currentIndex + 1) % scaledFrames.size
-            val intoStep = cycleElapsed % stepDuration
+            // Суммируем переходы 0->1 ... (lastIndex-1)->lastIndex
+            val transitionCount = count - 1
+            val stepDurations = LongArray(transitionCount) { i ->
+                val hold = frameHoldDurationsMs.getOrElse(i) { 140L }
+                val fade = frameFadeDurationsMs.getOrElse(i) { 100L }
+                hold + fade
+            }
+            val totalRunMs = stepDurations.sum()
+            val elapsed = (SystemClock.uptimeMillis() - activationStartTimeMs).coerceAtLeast(0L)
 
-            val alpha = if (intoStep <= holdDurationMs) {
+            if (elapsed >= totalRunMs) {
+                animationFinished = true
+                postBitmap(holder, scaledFrames[lastIndex], null, 0)
+                return
+            }
+
+            var acc = 0L
+            var currentIndex = 0
+            var intoStep = 0L
+            for (i in 0 until transitionCount) {
+                val dur = stepDurations[i]
+                if (elapsed < acc + dur) {
+                    currentIndex = i
+                    intoStep = elapsed - acc
+                    break
+                }
+                acc += dur
+            }
+
+            val holdMs = frameHoldDurationsMs.getOrElse(currentIndex) { 140L }
+            val fadeMs = frameFadeDurationsMs.getOrElse(currentIndex) { 100L }.coerceAtLeast(1L)
+            val nextIndex = (currentIndex + 1).coerceAtMost(lastIndex)
+
+            val alpha = if (intoStep <= holdMs) {
                 0
             } else {
-                val t = (intoStep - holdDurationMs).toFloat() / fadeDurationMs.toFloat()
+                val t = (intoStep - holdMs).toFloat() / fadeMs.toFloat()
                 (t * 255f).toInt().coerceIn(0, 255)
             }
 
@@ -207,4 +264,3 @@ class GodzillaWallpaperService : WallpaperService() {
         }
     }
 }
-
