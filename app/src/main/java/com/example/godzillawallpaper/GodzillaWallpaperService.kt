@@ -1,111 +1,31 @@
 package com.example.godzillawallpaper
 
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.graphics.Canvas
-import android.graphics.Paint
-import android.graphics.Rect
-import android.os.Handler
-import android.os.Looper
-import android.os.SystemClock
+import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.RectF
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.service.wallpaper.WallpaperService
+import android.view.Surface
 import android.view.SurfaceHolder
-import kotlin.math.max
+import java.util.concurrent.atomic.AtomicBoolean
 
 class GodzillaWallpaperService : WallpaperService() {
 
-    override fun onCreateEngine(): Engine = BeamEngine()
+    override fun onCreateEngine(): Engine = VideoBeamEngine()
 
-    private inner class BeamEngine : Engine() {
+    private inner class VideoBeamEngine : Engine() {
 
-        private val handler = Handler(Looper.getMainLooper())
-        private var visible = false
+        private var renderThread: Thread? = null
+        private val running = AtomicBoolean(false)
+        private var currentSurface: Surface? = null
+        private var surfaceW = 0
+        private var surfaceH = 0
 
-        private val frameResIds = listOf(
-            R.drawable.frame_0,
-            R.drawable.frame_1,
-            R.drawable.frame_2,
-            R.drawable.frame_3,
-            R.drawable.frame_4,
-            R.drawable.frame_5,
-            R.drawable.frame_6,
-            R.drawable.frame_7,
-            R.drawable.frame_8,
-            R.drawable.frame_9
-        )
-
-        private var frames: List<Bitmap> = emptyList()
-        private var scaledFrames: List<Bitmap> = emptyList()
-        private var lastSurfaceW = 0
-        private var lastSurfaceH = 0
-
-        // Замедленный проход (~5.1 с до фиксации на frame_9):
-        // дольше держим фазы разгона и зарядки, чтобы пульсация не смазывалась.
-        private val frameHoldDurationsMs = longArrayOf(
-            520L, // frame_0: тишина до заряда
-            260L, // frame_1: пульсация низа
-            250L, // frame_2: волна по спине
-            240L, // frame_3: пик пульсации пластин
-            220L, // frame_4: искра у клыков
-            210L, // frame_5: первый выброс
-            210L, // frame_6: разгон луча
-            220L, // frame_7: луч 3/4
-            240L, // frame_8: выстрел в край
-            0L    // frame_9: финальный статичный кадр
-        )
-
-        private val frameFadeDurationsMs = longArrayOf(
-            200L, // 0 -> 1
-            180L, // 1 -> 2
-            170L, // 2 -> 3
-            160L, // 3 -> 4
-            150L, // 4 -> 5
-            150L, // 5 -> 6
-            160L, // 6 -> 7
-            180L, // 7 -> 8
-            260L, // 8 -> 9 (плавный выход на финальный кадр)
-            0L    // после 9 зацикливания нет
-        )
-
-        private val frameIntervalMs = 16L
-
-        private var activationStartTimeMs = 0L
-        private var animationFinished = false
-
-        private val basePaint = Paint(Paint.FILTER_BITMAP_FLAG)
-        private val overlayPaint = Paint(Paint.FILTER_BITMAP_FLAG)
-
-        private val drawRunnable = object : Runnable {
-            override fun run() {
-                if (!visible) return
-                drawFrame()
-                if (!animationFinished) {
-                    handler.postDelayed(this, frameIntervalMs)
-                }
-            }
-        }
-
-        override fun onCreate(surfaceHolder: SurfaceHolder) {
-            super.onCreate(surfaceHolder)
-            val opts = BitmapFactory.Options().apply {
-                inPreferredConfig = Bitmap.Config.ARGB_8888
-            }
-            frames = frameResIds.mapNotNull { resId ->
-                BitmapFactory.decodeResource(resources, resId, opts)
-            }
-            resetActivationCycle()
-        }
-
-        override fun onVisibilityChanged(visible: Boolean) {
-            this.visible = visible
-            handler.removeCallbacks(drawRunnable)
-            if (visible) {
-                resetActivationCycle()
-                drawFrame()
-                if (!animationFinished) {
-                    handler.postDelayed(drawRunnable, frameIntervalMs)
-                }
-            }
+        override fun onSurfaceCreated(holder: SurfaceHolder) {
+            super.onSurfaceCreated(holder)
+            currentSurface = holder.surface
         }
 
         override fun onSurfaceChanged(
@@ -115,150 +35,158 @@ class GodzillaWallpaperService : WallpaperService() {
             height: Int
         ) {
             super.onSurfaceChanged(holder, format, width, height)
-            rebuildScaledFrames(width, height)
+            currentSurface = holder.surface
+            surfaceW = width
+            surfaceH = height
+            restartPlayback()
+        }
+
+        override fun onVisibilityChanged(visible: Boolean) {
+            super.onVisibilityChanged(visible)
             if (visible) {
-                drawFrame()
+                restartPlayback()
+            } else {
+                stopPlayback()
             }
         }
 
         override fun onSurfaceDestroyed(holder: SurfaceHolder) {
             super.onSurfaceDestroyed(holder)
-            visible = false
-            handler.removeCallbacks(drawRunnable)
-            clearScaledFrames()
+            stopPlayback()
+            currentSurface = null
         }
 
         override fun onDestroy() {
             super.onDestroy()
-            visible = false
-            handler.removeCallbacks(drawRunnable)
-            clearScaledFrames()
-            frames.forEach { it.recycle() }
-            frames = emptyList()
+            stopPlayback()
         }
 
-        private fun resetActivationCycle() {
-            activationStartTimeMs = SystemClock.uptimeMillis()
-            animationFinished = false
-        }
+        private fun restartPlayback() {
+            stopPlayback()
+            val surface = currentSurface ?: return
+            if (!surface.isValid) return
 
-        private fun rebuildScaledFrames(width: Int, height: Int) {
-            if (width <= 0 || height <= 0 || frames.isEmpty()) return
-            if (width == lastSurfaceW && height == lastSurfaceH && scaledFrames.size == frames.size) {
-                return
-            }
-            clearScaledFrames()
-            lastSurfaceW = width
-            lastSurfaceH = height
-
-            scaledFrames = frames.map { src ->
-                val scale = max(
-                    width.toFloat() / src.width.toFloat(),
-                    height.toFloat() / src.height.toFloat()
-                )
-                val targetW = (src.width * scale).toInt().coerceAtLeast(1)
-                val targetH = (src.height * scale).toInt().coerceAtLeast(1)
-                val scaled = Bitmap.createScaledBitmap(src, targetW, targetH, true)
-
-                val cropLeft = ((targetW - width) / 2).coerceAtLeast(0)
-                val cropTop = ((targetH - height) / 2).coerceAtLeast(0)
-
-                val out = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-                val canvas = Canvas(out)
-                val srcRect = Rect(cropLeft, cropTop, cropLeft + width, cropTop + height)
-                val dstRect = Rect(0, 0, width, height)
-                canvas.drawBitmap(scaled, srcRect, dstRect, basePaint)
-                if (scaled != src) scaled.recycle()
-                out
+            running.set(true)
+            renderThread = Thread {
+                playOnceAndHold(surface)
+            }.apply {
+                name = "GodzillaVideoWallpaper"
+                isDaemon = true
+                start()
             }
         }
 
-        private fun clearScaledFrames() {
-            scaledFrames.forEach { it.recycle() }
-            scaledFrames = emptyList()
-            lastSurfaceW = 0
-            lastSurfaceH = 0
-        }
-
-        private fun drawFrame() {
-            val holder = surfaceHolder
-            if (scaledFrames.isEmpty()) return
-
-            val count = scaledFrames.size
-            val lastIndex = count - 1
-            if (count == 1) {
-                animationFinished = true
-                postBitmap(holder, scaledFrames[0], null, 0)
-                return
-            }
-
-            val transitionCount = count - 1
-            val stepDurations = LongArray(transitionCount) { i ->
-                val hold = frameHoldDurationsMs.getOrElse(i) { 220L }
-                val fade = frameFadeDurationsMs.getOrElse(i) { 160L }
-                hold + fade
-            }
-            val totalRunMs = stepDurations.sum()
-            val elapsed = (SystemClock.uptimeMillis() - activationStartTimeMs).coerceAtLeast(0L)
-
-            if (elapsed >= totalRunMs) {
-                animationFinished = true
-                postBitmap(holder, scaledFrames[lastIndex], null, 0)
-                return
-            }
-
-            var acc = 0L
-            var currentIndex = 0
-            var intoStep = 0L
-            for (i in 0 until transitionCount) {
-                val dur = stepDurations[i]
-                if (elapsed < acc + dur) {
-                    currentIndex = i
-                    intoStep = elapsed - acc
-                    break
-                }
-                acc += dur
-            }
-
-            val holdMs = frameHoldDurationsMs.getOrElse(currentIndex) { 220L }
-            val fadeMs = frameFadeDurationsMs.getOrElse(currentIndex) { 160L }.coerceAtLeast(1L)
-            val nextIndex = (currentIndex + 1).coerceAtMost(lastIndex)
-
-            val alpha = if (intoStep <= holdMs) {
-                0
-            } else {
-                val t = (intoStep - holdMs).toFloat() / fadeMs.toFloat()
-                (t * 255f).toInt().coerceIn(0, 255)
-            }
-
-            postBitmap(
-                holder = holder,
-                base = scaledFrames[currentIndex],
-                overlay = if (alpha > 0) scaledFrames[nextIndex] else null,
-                alpha = alpha
-            )
-        }
-
-        private fun postBitmap(
-            holder: SurfaceHolder,
-            base: Bitmap,
-            overlay: Bitmap?,
-            alpha: Int
-        ) {
-            var canvas: Canvas? = null
+        private fun stopPlayback() {
+            running.set(false)
+            renderThread?.interrupt()
             try {
-                canvas = holder.lockCanvas()
-                if (canvas != null) {
-                    canvas.drawBitmap(base, 0f, 0f, basePaint)
-                    if (overlay != null && alpha > 0) {
-                        overlayPaint.alpha = alpha
-                        canvas.drawBitmap(overlay, 0f, 0f, overlayPaint)
+                renderThread?.join(500L)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+            renderThread = null
+        }
+
+        private fun playOnceAndHold(surface: Surface) {
+            val afd = resources.openRawResourceFd(R.raw.beam) ?: return
+            val extractor = MediaExtractor()
+            var codec: MediaCodec? = null
+
+            try {
+                extractor.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+                afd.close()
+
+                var videoTrack = -1
+                var format: MediaFormat? = null
+                for (i in 0 until extractor.trackCount) {
+                    val f = extractor.getTrackFormat(i)
+                    val mime = f.getString(MediaFormat.KEY_MIME) ?: continue
+                    if (mime.startsWith("video/")) {
+                        videoTrack = i
+                        format = f
+                        break
                     }
                 }
-            } finally {
-                if (canvas != null) {
-                    holder.unlockCanvasAndPost(canvas)
+                if (videoTrack < 0 || format == null) return
+
+                extractor.selectTrack(videoTrack)
+                val mime = format.getString(MediaFormat.KEY_MIME) ?: return
+
+                codec = MediaCodec.createDecoderByType(mime).apply {
+                    configure(format, surface, null, 0)
+                    start()
                 }
+
+                val bufferInfo = MediaCodec.BufferInfo()
+                val startWallNs = System.nanoTime()
+                var firstPtsUs = -1L
+                var inputDone = false
+                var outputDone = false
+
+                while (running.get() && !outputDone) {
+                    if (!inputDone) {
+                        val inIdx = codec.dequeueInputBuffer(10_000L)
+                        if (inIdx >= 0) {
+                            val buf = codec.getInputBuffer(inIdx)
+                            val sampleSize = if (buf != null) extractor.readSampleData(buf, 0) else -1
+                            if (sampleSize < 0) {
+                                codec.queueInputBuffer(
+                                    inIdx, 0, 0, 0L,
+                                    MediaCodec.BUFFER_FLAG_END_OF_STREAM
+                                )
+                                inputDone = true
+                            } else {
+                                val ptsUs = extractor.sampleTime
+                                codec.queueInputBuffer(inIdx, 0, sampleSize, ptsUs, 0)
+                                extractor.advance()
+                            }
+                        }
+                    }
+
+                    val outIdx = codec.dequeueOutputBuffer(bufferInfo, 10_000L)
+                    if (outIdx >= 0) {
+                        val isEos = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+                        if (bufferInfo.size > 0) {
+                            if (firstPtsUs < 0L) firstPtsUs = bufferInfo.presentationTimeUs
+                            val targetElapsedNs = (bufferInfo.presentationTimeUs - firstPtsUs) * 1_000L
+                            val actualElapsedNs = System.nanoTime() - startWallNs
+                            val sleepNs = targetElapsedNs - actualElapsedNs
+                            if (sleepNs > 1_000_000L) {
+                                Thread.sleep(sleepNs / 1_000_000L, ((sleepNs % 1_000_000L).toInt()))
+                            }
+                        }
+                        // Рендерим кадр и остаёмся на последнем (при EOS Surface удерживает финальный буфер)
+                        codec.releaseOutputBuffer(outIdx, bufferInfo.size > 0)
+                        if (isEos) {
+                            outputDone = true
+                        }
+                    }
+                }
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            } catch (_: Exception) {
+                // На случай проблем с кодеком можно fallback-нуть на Canvas с заливкой фона
+                drawFallbackBackground()
+            } finally {
+                try {
+                    codec?.stop()
+                    codec?.release()
+                } catch (_: Exception) {
+                }
+                extractor.release()
+                try {
+                    afd.close()
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        private fun drawFallbackBackground() {
+            val canvas = surfaceHolder.lockCanvas() ?: return
+            try {
+                canvas.drawColor(Color.parseColor("#E91E63"))
+            } finally {
+                surfaceHolder.unlockCanvasAndPost(canvas)
             }
         }
     }
