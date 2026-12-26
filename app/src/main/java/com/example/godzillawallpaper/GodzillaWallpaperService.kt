@@ -39,31 +39,31 @@ class GodzillaWallpaperService : WallpaperService() {
         private var lastSurfaceW = 0
         private var lastSurfaceH = 0
 
-        // Плавный разгон к выстрелу; для последнего кадра (frame_9) fade не используется,
-        // так как он остаётся финальным статичным состоянием.
+        // Замедленный проход (~5.1 с до фиксации на frame_9):
+        // дольше держим фазы разгона и зарядки, чтобы пульсация не смазывалась.
         private val frameHoldDurationsMs = longArrayOf(
-            320L, // frame_0: тишина до заряда
-            140L, // frame_1: пульсация низа
-            130L, // frame_2: волна по спине
-            120L, // frame_3: пик пульсации пластин
-            110L, // frame_4: искра у клыков
-            100L, // frame_5: первый выброс
-            100L, // frame_6: разгон луча
-            110L, // frame_7: луч 3/4
-            120L, // frame_8: выстрел в край
-            0L    // frame_9: финальный кадр
+            520L, // frame_0: тишина до заряда
+            260L, // frame_1: пульсация низа
+            250L, // frame_2: волна по спине
+            240L, // frame_3: пик пульсации пластин
+            220L, // frame_4: искра у клыков
+            210L, // frame_5: первый выброс
+            210L, // frame_6: разгон луча
+            220L, // frame_7: луч 3/4
+            240L, // frame_8: выстрел в край
+            0L    // frame_9: финальный статичный кадр
         )
 
         private val frameFadeDurationsMs = longArrayOf(
-            120L, // 0 -> 1
-            100L, // 1 -> 2
-            90L,  // 2 -> 3
-            90L,  // 3 -> 4
-            80L,  // 4 -> 5
-            80L,  // 5 -> 6
-            80L,  // 6 -> 7
-            90L,  // 7 -> 8
-            160L, // 8 -> 9 (плавный выход на финальный кадр)
+            200L, // 0 -> 1
+            180L, // 1 -> 2
+            170L, // 2 -> 3
+            160L, // 3 -> 4
+            150L, // 4 -> 5
+            150L, // 5 -> 6
+            160L, // 6 -> 7
+            180L, // 7 -> 8
+            260L, // 8 -> 9 (плавный выход на финальный кадр)
             0L    // после 9 зацикливания нет
         )
 
@@ -192,11 +192,10 @@ class GodzillaWallpaperService : WallpaperService() {
                 return
             }
 
-            // Суммируем переходы 0->1 ... (lastIndex-1)->lastIndex
             val transitionCount = count - 1
             val stepDurations = LongArray(transitionCount) { i ->
-                val hold = frameHoldDurationsMs.getOrElse(i) { 140L }
-                val fade = frameFadeDurationsMs.getOrElse(i) { 100L }
+                val hold = frameHoldDurationsMs.getOrElse(i) { 220L }
+                val fade = frameFadeDurationsMs.getOrElse(i) { 160L }
                 hold + fade
             }
             val totalRunMs = stepDurations.sum()
@@ -221,8 +220,8 @@ class GodzillaWallpaperService : WallpaperService() {
                 acc += dur
             }
 
-            val holdMs = frameHoldDurationsMs.getOrElse(currentIndex) { 140L }
-            val fadeMs = frameFadeDurationsMs.getOrElse(currentIndex) { 100L }.coerceAtLeast(1L)
+            val holdMs = frameHoldDurationsMs.getOrElse(currentIndex) { 220L }
+            val fadeMs = frameFadeDurationsMs.getOrElse(currentIndex) { 160L }.coerceAtLeast(1L)
             val nextIndex = (currentIndex + 1).coerceAtMost(lastIndex)
 
             val alpha = if (intoStep <= holdMs) {
